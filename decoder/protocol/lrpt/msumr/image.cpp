@@ -149,7 +149,7 @@ int Image::getAcReal(uint16_t word) {
 Image::~Image() {}
 
 cv::Mat Image::getChannelImage(APIDs channelID, bool fillBlackLines) {
-    if(mChannels.size() == 0) {
+    if(mAllocatedRows == 0) {
         return cv::Mat();
     }
 
@@ -164,9 +164,11 @@ cv::Mat Image::getChannelImage(APIDs channelID, bool fillBlackLines) {
 
             cv::Vec3b& color = image.at<cv::Vec3b>(y, x);
 
-            color[0] = mChannels[off][channelID - 64];
-            color[1] = mChannels[off][channelID - 64];
-            color[2] = mChannels[off][channelID - 64];
+            (void)off;
+            const uint8_t value = channelValue(channelID - 64, x, y);
+            color[0] = value;
+            color[1] = value;
+            color[2] = value;
         }
     }
 
@@ -179,7 +181,7 @@ cv::Mat Image::getChannelImage(APIDs channelID, bool fillBlackLines) {
 }
 
 cv::Mat Image::getRGBImage(APIDs redAPID, APIDs greenAPID, APIDs blueAPID, bool fillBlackLines, bool invertR, bool invertG, bool invertB) {
-    if(mChannels.size() == 0) {
+    if(mAllocatedRows == 0) {
         return cv::Mat();
     }
 
@@ -192,9 +194,13 @@ cv::Mat Image::getRGBImage(APIDs redAPID, APIDs greenAPID, APIDs blueAPID, bool 
             uint off = x + y * cMCUPerLine * 8;
             cv::Vec3b& color = image.at<cv::Vec3b>(cv::Point(x, y));
 
-            color[0] = invertB ? ~mChannels[off][blueAPID - 64] : mChannels[off][blueAPID - 64];
-            color[1] = invertG ? ~mChannels[off][greenAPID - 64] : mChannels[off][greenAPID - 64];
-            color[2] = invertR ? ~mChannels[off][redAPID - 64] : mChannels[off][redAPID - 64];
+            (void)off;
+            const uint8_t blue = channelValue(blueAPID - 64, x, y);
+            const uint8_t green = channelValue(greenAPID - 64, x, y);
+            const uint8_t red = channelValue(redAPID - 64, x, y);
+            color[0] = invertB ? ~blue : blue;
+            color[1] = invertG ? ~green : green;
+            color[2] = invertR ? ~red : red;
         }
     }
 
@@ -237,7 +243,13 @@ bool Image::progressImage(int apd, int mcu_id, int pck_cnt) {
 
     mCurY = 8 * ((pck_cnt - mFirstPacket) / (14 + 14 + 14 + 1));
     if(mCurY > mLastY) {
-        mChannels.resize(cMCUPerLine * 8 * (mCurY + 8));
+        // As the old single store's resize(): it can also shrink, dropping rows beyond the new size.
+        mAllocatedRows = mCurY + 8;
+        for(auto& chunks : mPlanes) {
+            if(chunks.size() > static_cast<std::size_t>(mAllocatedRows / 8)) {
+                chunks.resize(mAllocatedRows / 8);
+            }
+        }
     }
     mLastY = mCurY;
 
@@ -288,31 +300,19 @@ void Image::fillPix(std::array<float, 64>& img_dct, int apd, int mcu_id, int m) 
         }
         int x = (mcu_id + m) * 8 + i % 8;
         int y = mCurY + i / 8;
-        uint off = x + y * cMCUPerLine * 8;
-
-        switch(apd) {
-            case 64:
-                mChannels[off][APIDs::APID64 - 64] = t;
-                break;
-            case 65:
-                mChannels[off][APIDs::APID65 - 64] = t;
-                break;
-            case 66:
-                mChannels[off][APIDs::APID66 - 64] = t;
-                break;
-            case 67:
-                mChannels[off][APIDs::APID67 - 64] = t;
-                break;
-            case 68:
-                mChannels[off][APIDs::APID68 - 64] = t;
-                break;
-            case 69:
-                mChannels[off][APIDs::APID69 - 64] = t;
-                break;
-
-            default:
-                break;
+        const int index = apd - 64;
+        if(index < 0 || index > 5) {
+            continue;
         }
+        auto& chunks = mPlanes[index];
+        const std::size_t chunk = y / 8;
+        if(chunk >= chunks.size()) {
+            chunks.resize(chunk + 1);
+        }
+        if(!chunks[chunk]) {
+            chunks[chunk].reset(new uint8_t[8 * cMCUPerLine * 8]()); // zeroed, like the old store
+        }
+        chunks[chunk][(y % 8) * cMCUPerLine * 8 + x] = t;
     }
 }
 
@@ -403,6 +403,36 @@ void Image::decode(uint16_t apid, uint16_t packetCount, const Segment& segment) 
 
         m++;
     }
+}
+
+} // namespace msumr
+} // namespace lrpt
+} // namespace protocol
+} // namespace decoder
+namespace decoder {
+namespace protocol {
+namespace lrpt {
+namespace msumr {
+
+cv::Mat Image::takeChannel(APIDs APID) {
+    if(mAllocatedRows == 0) {
+        return cv::Mat();
+    }
+    const int width = 8 * cMCUPerLine;
+    const int height = mCurY + 8;
+    const int index = APID - 64;
+    cv::Mat plane(height, width, CV_8UC1, cv::Scalar(0));
+    auto& chunks = mPlanes[index];
+    for(std::size_t chunk = 0; chunk < chunks.size(); chunk++) {
+        if(chunks[chunk]) {
+            for(int row = 0; row < 8 && static_cast<int>(chunk) * 8 + row < height; row++) {
+                std::copy(chunks[chunk].get() + row * width, chunks[chunk].get() + (row + 1) * width, plane.ptr<uint8_t>(static_cast<int>(chunk) * 8 + row));
+            }
+            chunks[chunk].reset();
+        }
+    }
+    std::vector<std::unique_ptr<uint8_t[]>>().swap(chunks);
+    return plane;
 }
 
 } // namespace msumr

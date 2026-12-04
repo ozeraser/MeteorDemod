@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
 #include <vector>
@@ -33,8 +34,13 @@ class Image {
     cv::Mat getRGBImage(APIDs redAPID, APIDs greenAPID, APIDs blueAPID, bool fillBlackLines = true, bool invertR = false, bool invertG = false, bool invertB = false);
     cv::Mat getChannelImage(APIDs APID, bool fillBlackLines = true);
     void releaseChannels() {
-        std::vector<std::array<uint8_t, 6>>().swap(mChannels); // frees the memory, unlike clear()
+        for(auto& chunks : mPlanes) {
+            std::vector<std::unique_ptr<uint8_t[]>>().swap(chunks);
+        }
     }
+    // One channel as a single-channel picture (the same pixels getChannelImage() would give before
+    // filling black lines). The channel's own store is freed as it is copied out.
+    cv::Mat takeChannel(APIDs APID);
 
   public:
     bool isChannel64Available() const {
@@ -87,7 +93,18 @@ class Image {
     bool mIsChannel68Available;
     bool mIsChannel69Available;
 
-    std::vector<std::array<uint8_t, 6>> mChannels;
+    // The decoded pixels, one store per channel (APID 64..69), each in chunks of 8 rows (one MCU row).
+    // A channel only takes memory for the rows it has actually sent, and growing never copies.
+    std::array<std::vector<std::unique_ptr<uint8_t[]>>, 6> mPlanes;
+    int mAllocatedRows = 0; // rows the store covers; pixels in it that were never written read as 0
+    uint8_t channelValue(int index, int x, int y) const {
+        const auto& chunks = mPlanes[index];
+        const std::size_t chunk = y / 8;
+        if(chunk >= chunks.size() || !chunks[chunk]) {
+            return 0;
+        }
+        return chunks[chunk][(y % 8) * cMCUPerLine * 8 + x];
+    }
     int mLastMCU, mCurY, mLastY, mFirstPacket, mPrevPacket;
     std::array<int, 65536> mAcLookup{}, mDcLookup{};
     std::array<ac_table_rec, 162> mAcTable{};

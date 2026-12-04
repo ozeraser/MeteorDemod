@@ -1,4 +1,5 @@
 #include <chrono>
+#include <malloc.h>
 #include <ctime>
 #include <exception>
 #include <experimental/filesystem>
@@ -62,6 +63,11 @@ static decoder::protocol::lrpt::Decoder mLrptDecoder;
 using APID = decoder::protocol::lrpt::Decoder::APIDs;
 
 int main(int argc, char* argv[]) {
+    // Large blocks always come straight from the system and go straight back when freed. Without this
+    // glibc raises the threshold after the first large free and keeps later blocks in its heap, so memory
+    // freed between steps is not given back.
+    mallopt(M_MMAP_THRESHOLD, 256 * 1024);
+    mallopt(M_TRIM_THRESHOLD, 1024 * 1024);
     mSettings.parseArgs(argc, argv);
     mSettings.parseIni(mSettings.getResourcesPath() + "settings.ini");
 
@@ -216,7 +222,9 @@ int main(int argc, char* argv[]) {
         cv::Mat channel65Sharp224;
         cv::Mat channel67Sharp;
         cv::Mat channel67Inverted;
-        cv::Mat channelThermal; // already coloured: it is warped as it is
+        cv::Mat channelThermal;      // already coloured: it is warped as it is
+        cv::Mat channelThermalIndex; // or: the infrared values, coloured band by band with thermalColours
+        cv::Mat thermalColours;      // 1 x 256 BGR
 
         if(mLrptDecoder.isChannel64Available() && mLrptDecoder.isChannel65Available() && mLrptDecoder.isChannel68Available()) {
             cv::Mat threatedImage1 = mLrptDecoder.getRGBImage(APID::APID65, APID::APID65, APID::APID64, mSettings.fillBackLines());
@@ -267,6 +275,79 @@ int main(int argc, char* argv[]) {
             }
 
         } else if(mLrptDecoder.isChannel64Available() && mLrptDecoder.isChannel65Available() && mLrptDecoder.isChannel67Available()) {
+          if(warpChannelsOnce) {
+            // One channel at a time: every step works on single-channel pictures, and nothing is kept once
+            // it has been used. The results are the same as the colour steps below give.
+            const bool fill = mSettings.fillBackLines();
+            cv::Mat raw64 = mLrptDecoder.takeChannel(APID::APID64);
+            cv::Mat raw65 = mLrptDecoder.takeChannel(APID::APID65);
+            cv::Mat raw67 = mLrptDecoder.takeChannel(APID::APID67);
+            mLrptDecoder.releaseChannels();
+            logMemory("channels taken from the decoder");
+
+            auto filled = [&](const cv::Mat& channel, const std::vector<const cv::Mat*>& combination) {
+                cv::Mat result = channel.clone();
+                if(fill) {
+                    ThreatImage::fillBlackLines(result, combination, 8, 64);
+                }
+                return result;
+            };
+            auto writeBmp = [&](const std::string& name, const cv::Mat& blue, const cv::Mat& green, const cv::Mat& red) {
+                const std::string path = mSettings.getOutputPath() + fileNameDate + name;
+                if(!ThreatImage::writeBmp(path, blue, green, red)) {
+                    std::cout << "Saving image " << path << " failed" << std::endl;
+                }
+                logMemory("saved " + fileNameDate + name);
+            };
+
+            {
+                cv::Mat channel = filled(raw64, {&raw64});
+                writeBmp("_64.bmp", channel, channel, channel);
+                channel = filled(raw65, {&raw65});
+                writeBmp("_65.bmp", channel, channel, channel);
+            }
+            cv::Mat ir = filled(raw67, {&raw67});
+            writeBmp("_67.bmp", ir, ir, ir);
+
+            // 221 is (R, G, B) = (65, 65, 64) and 224 is (65, 65, 67); gaps are found per picture.
+            cv::Mat filled64 = filled(raw64, {&raw64, &raw65});
+            cv::Mat filled65 = filled(raw65, {&raw64, &raw65});
+            raw64.release();
+            const double mean64 = cv::mean(filled64)[0];
+            const double mean65 = cv::mean(filled65)[0];
+            const float treshold = mSettings.getNightPassTreshold();
+            const bool nightPass = mean64 < treshold && mean65 < treshold;
+            if(nightPass) {
+                std::cout << "Night pass mean calculation, CH1:" << mean64 << " CH2:" << mean65 << " CH3:" << mean65 << std::endl;
+                std::cout << "Night pass, RGB image skipped, threshold set to: " << mSettings.getNightPassTreshold() << std::endl;
+            } else {
+                channel64Sharp = ThreatImage::sharpen(filled64);
+                filled64.release();
+                channel65Sharp = ThreatImage::sharpen(filled65);
+                filled65.release();
+                writeBmp("_221.bmp", channel64Sharp, channel65Sharp, channel65Sharp);
+
+                cv::Mat green224 = ThreatImage::sharpen(filled(raw65, {&raw65, &raw67}));
+                channel67Sharp = ThreatImage::sharpen(filled(raw67, {&raw65, &raw67}));
+                channel65Sharp224 = (cv::norm(channel65Sharp, green224, cv::NORM_INF) == 0) ? channel65Sharp : green224;
+                green224.release();
+                writeBmp("_224.bmp", channel67Sharp, channel65Sharp224, channel65Sharp224);
+                channelDayPictures = true;
+            }
+            filled64.release();
+            filled65.release();
+            raw65.release();
+            raw67.release();
+
+            cv::equalizeHist(ir, ir);
+            const cv::Mat thermalRef = cv::imread(mSettings.getResourcesPath() + "thermal_ref.bmp");
+            if(thermalRef.cols == 256) {
+                thermalColours = thermalRef.row(0).clone();
+                channelThermalIndex = ir;
+            }
+            channel67Inverted = ThreatImage::invertIRPlane(ir);
+            ir.release();
+          } else {
             // Each picture is built just before it is needed and freed as soon as it has been used, so
             // only one source-size colour picture exists at a time.
             for(const auto& channel : {std::make_pair(APID::APID64, "_64.bmp"), std::make_pair(APID::APID65, "_65.bmp"), std::make_pair(APID::APID67, "_67.bmp")}) {
@@ -339,6 +420,7 @@ int main(int argc, char* argv[]) {
                 std::cout << "Night pass, RGB image skipped, threshold set to: " << mSettings.getNightPassTreshold() << std::endl;
             }
 
+          }
         } else if(mLrptDecoder.isChannel64Available() && mLrptDecoder.isChannel65Available() && mLrptDecoder.isChannel66Available()) {
             cv::Mat threatedImage1 = mLrptDecoder.getRGBImage(APID::APID66, APID::APID65, APID::APID64, mSettings.fillBackLines());
             cv::Mat threatedImage2 = mLrptDecoder.getRGBImage(APID::APID65, APID::APID65, APID::APID64, mSettings.fillBackLines());
@@ -440,6 +522,7 @@ int main(int argc, char* argv[]) {
 
         // Everything needed has been taken from the decoded channel data; free it before projecting.
         mLrptDecoder.releaseChannels();
+        malloc_trim(0);
         logMemory("pictures built");
         const cv::Size sourceSize = imagesToSpread.empty() ? channel67Inverted.size() : imagesToSpread.front().image.size();
         TleReader reader(mSettings.getTlePath());
@@ -503,7 +586,7 @@ int main(int argc, char* argv[]) {
                     names.push_back("224_");
                 }
                 names.push_back("67_");
-                if(!channelThermal.empty()) {
+                if(!channelThermal.empty() || !channelThermalIndex.empty()) {
                     names.push_back("thermal_");
                 }
                 std::vector<std::string> paths;
@@ -548,6 +631,43 @@ int main(int argc, char* argv[]) {
                     if(!channelThermal.empty()) {
                         warp(channelThermal, picture);
                         send(picture);
+                    } else if(!channelThermalIndex.empty()) {
+                        // Colour only the source rows this band reads (as cv::remap rounds them, with a row
+                        // to spare either side) and warp from those. The result is the same as warping the
+                        // whole coloured picture.
+                        const int sourceRows = channelThermalIndex.rows;
+                        int low = sourceRows;
+                        int high = -1;
+                        for(int row = 0; row < mapY.rows; row++) {
+                            const float* ys = mapY.ptr<float>(row);
+                            for(int col = 0; col < mapY.cols; col++) {
+                                const float y = ys[col];
+                                if(!(y > -4.0f && y < sourceRows + 4.0f)) {
+                                    continue; // also skips NaN
+                                }
+                                const int first = cvRound(y * 32) >> 5;
+                                low = std::min(low, first - 1);
+                                high = std::max(high, first + 2);
+                            }
+                        }
+                        low = std::max(low, 0);
+                        high = std::min(high, sourceRows - 1);
+                        if(low > high) {
+                            picture = cv::Mat::zeros(mapY.rows, mapY.cols, CV_8UC3);
+                        } else {
+                            cv::Mat coloured(high - low + 1, channelThermalIndex.cols, CV_8UC3);
+                            const cv::Vec3b* colours = thermalColours.ptr<cv::Vec3b>(0);
+                            for(int row = low; row <= high; row++) {
+                                const uint8_t* index = channelThermalIndex.ptr<uint8_t>(row);
+                                cv::Vec3b* out = coloured.ptr<cv::Vec3b>(row - low);
+                                for(int col = 0; col < coloured.cols; col++) {
+                                    out[col] = colours[index[col]];
+                                }
+                            }
+                            cv::Mat shiftedY = mapY - static_cast<float>(low);
+                            cv::remap(coloured, picture, mapX, shiftedY, cv::INTER_LINEAR);
+                        }
+                        send(picture);
                     }
                 }
                 for(std::size_t i = 0; i < writers.size(); i++) {
@@ -569,6 +689,7 @@ int main(int argc, char* argv[]) {
             channel67Sharp.release();
             channel67Inverted.release();
             channelThermal.release();
+            channelThermalIndex.release();
         }
 
         std::list<ImageForSpread>::const_iterator it;

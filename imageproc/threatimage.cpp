@@ -1,5 +1,7 @@
 #include "threatimage.h"
 
+#include <cstdio>
+
 #include <iostream>
 #include <opencv2/imgcodecs.hpp>
 
@@ -288,4 +290,125 @@ void ThreatImage::replaceAll(std::string& str, const std::string& from, const st
         str.replace(start_pos, from.length(), to);
         start_pos += to.length();
     }
+}
+
+void ThreatImage::fillBlackLines(cv::Mat& plane, const std::vector<const cv::Mat*>& combination, int minimumHeight, int maximumHeight) {
+    // The same steps as the colour version, reading the combination's channels instead of the picture's.
+    int start = 0;
+    int end;
+    bool found = false;
+
+    for(int x = 0; x < plane.size().width; x += SCAN_WIDTH) {
+        for(int y = 0; y < plane.size().height; y++) {
+            bool anyZero = false;
+            for(const cv::Mat* channel : combination) {
+                if(channel->at<uint8_t>(y, x + 4) == 0) {
+                    anyZero = true;
+                }
+            }
+
+            if(!found && anyZero) {
+                found = true;
+                start = y;
+            }
+
+            if(found && !anyZero) {
+                found = false;
+                end = y;
+                if((end - start) >= minimumHeight && (end - start) <= maximumHeight) {
+                    int blankHeight = end - start;
+                    if(start - ((blankHeight / 2) + 1) > 0 && plane.size().height > (end + (blankHeight / 2 + 1))) {
+                        fillPlane(plane, x, start, end);
+                    }
+                }
+            }
+        }
+    }
+}
+
+void ThreatImage::fillPlane(cv::Mat& plane, int x, int start, int end) {
+    int blankHeight = end - start;
+
+    for(int i = 0; i < SCAN_WIDTH; i++) {
+        for(int y = start, z = 0; z < (blankHeight / 2) + 1; y++, z++) {
+            const uint8_t value1 = plane.at<uint8_t>(start - z - 1, x + i);
+            const uint8_t value2 = plane.at<uint8_t>(end + z + 1, x + i);
+            const cv::Vec3b color1(value1, value1, value1);
+            const cv::Vec3b color2(value2, value2, value2);
+
+            float alpha = static_cast<float>(z) / blankHeight;
+            plane.at<uint8_t>(y, x + i) = blend(color2, color1, alpha)[0];
+            plane.at<uint8_t>(end - z, x + i) = blend(color1, color2, alpha)[0];
+        }
+    }
+}
+
+cv::Mat ThreatImage::invertIRPlane(const cv::Mat& plane) {
+    cv::Mat grayScale = plane.clone();
+    cv::Mat alpha;
+    std::vector<std::vector<cv::Point>> contours;
+    cv::findContours(grayScale, contours, cv::RETR_TREE, cv::CHAIN_APPROX_SIMPLE);
+    for(std::size_t i = 0; i < contours.size(); i++) {
+        cv::drawContours(grayScale, contours, i, cv::Scalar(255, 255, 255), -1);
+    }
+    cv::threshold(grayScale, alpha, 0, 255, cv::THRESH_BINARY);
+    grayScale.release();
+
+    cv::Mat inverted;
+    cv::bitwise_not(plane, inverted);
+    cv::Mat result = cv::Mat::zeros(plane.size(), plane.type());
+    cv::bitwise_and(inverted, inverted, result, alpha);
+    return result;
+}
+
+bool ThreatImage::writeBmp(const std::string& fileName, const cv::Mat& blue, const cv::Mat& green, const cv::Mat& red) {
+    std::FILE* file = std::fopen(fileName.c_str(), "wb");
+    if(!file) {
+        return false;
+    }
+    const int width = blue.cols;
+    const int height = blue.rows;
+    const int fileStep = (width * 3 + 3) & -4;
+    const uint32_t headerSize = 14 + 40;
+    const uint32_t fileSize = static_cast<uint32_t>(fileStep) * height + headerSize;
+
+    std::vector<uint8_t> header;
+    auto word = [&](uint16_t value) {
+        header.push_back(value & 0xff);
+        header.push_back(value >> 8);
+    };
+    auto dword = [&](uint32_t value) {
+        word(value & 0xffff);
+        word(value >> 16);
+    };
+    header.push_back('B');
+    header.push_back('M');
+    dword(fileSize);
+    dword(0);
+    dword(headerSize);
+    dword(40);
+    dword(width);
+    dword(height);
+    word(1);
+    word(24);
+    for(int i = 0; i < 6; i++) {
+        dword(0);
+    }
+    std::fwrite(header.data(), 1, header.size(), file);
+
+    std::vector<uint8_t> row(fileStep, 0);
+    for(int y = height - 1; y >= 0; y--) {
+        const uint8_t* b = blue.ptr<uint8_t>(y);
+        const uint8_t* g = green.ptr<uint8_t>(y);
+        const uint8_t* r = red.ptr<uint8_t>(y);
+        for(int x = 0; x < width; x++) {
+            row[x * 3 + 0] = b[x];
+            row[x * 3 + 1] = g[x];
+            row[x * 3 + 2] = r[x];
+        }
+        std::fwrite(row.data(), 1, row.size(), file);
+    }
+    const bool ok = std::fflush(file) == 0 && !std::ferror(file);
+    std::fclose(file);
+    return ok;
 }

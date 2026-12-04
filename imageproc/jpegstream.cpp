@@ -7,16 +7,30 @@ JpegStreamWriter::~JpegStreamWriter() {
     close();
 }
 
+void JpegStreamWriter::errorExit(j_common_ptr info) {
+    ErrorManager* error = reinterpret_cast<ErrorManager*>(info->err);
+    char message[JMSG_LENGTH_MAX];
+    (*info->err->format_message)(info, message);
+    std::cout << "JPEG error: " << message << std::endl;
+    std::longjmp(error->jump, 1);
+}
+
 bool JpegStreamWriter::open(const std::string& fileName, int width, int height, int quality) {
     close();
+    mFileName = fileName;
     mFile = std::fopen(fileName.c_str(), "wb");
     if(!mFile) {
-        std::cout << "Saving image " << fileName << " failed: cannot open the file" << std::endl;
+        std::cout << "Saving image " << fileName << " failed: cannot create the file" << std::endl;
         return false;
     }
-    // libjpeg's standard error handler prints the message and ends the program on a fatal error.
-    mInfo.err = jpeg_std_error(&mError);
+    mInfo.err = jpeg_std_error(&mError.pub);
+    mError.pub.error_exit = errorExit;
+    if(setjmp(mError.jump)) {
+        fail();
+        return false;
+    }
     jpeg_create_compress(&mInfo);
+    mCreated = true;
     jpeg_stdio_dest(&mInfo, mFile);
 
     // As OpenCV's JpegEncoder::write (OpenCV 4.6) does with only a quality given.
@@ -40,6 +54,10 @@ void JpegStreamWriter::write(const cv::Mat& rows) {
         return;
     }
     CV_Assert(rows.type() == CV_8UC3 && rows.cols == static_cast<int>(mInfo.image_width));
+    if(setjmp(mError.jump)) {
+        fail();
+        return;
+    }
     for(int y = 0; y < rows.rows; y++) {
         const unsigned char* bgr = rows.ptr<unsigned char>(y);
         for(int x = 0; x < rows.cols; x++) {
@@ -55,6 +73,11 @@ void JpegStreamWriter::write(const cv::Mat& rows) {
 
 bool JpegStreamWriter::finish() {
     if(!mStarted) {
+        close();
+        return false;
+    }
+    if(setjmp(mError.jump)) {
+        fail();
         return false;
     }
     const bool complete = mRowsWritten == static_cast<int>(mInfo.image_height);
@@ -62,18 +85,25 @@ bool JpegStreamWriter::finish() {
         jpeg_finish_compress(&mInfo);
     }
     jpeg_destroy_compress(&mInfo);
+    mCreated = false;
     mStarted = false;
     const bool written = std::fflush(mFile) == 0 && !std::ferror(mFile);
-    std::fclose(mFile);
+    const bool closed = std::fclose(mFile) == 0;
     mFile = nullptr;
-    return complete && written;
+    return complete && written && closed;
+}
+
+void JpegStreamWriter::fail() {
+    std::cout << "Saving image " << mFileName << " failed" << std::endl;
+    close();
 }
 
 void JpegStreamWriter::close() {
-    if(mStarted) {
+    if(mCreated) {
         jpeg_destroy_compress(&mInfo);
-        mStarted = false;
+        mCreated = false;
     }
+    mStarted = false;
     if(mFile) {
         std::fclose(mFile);
         mFile = nullptr;

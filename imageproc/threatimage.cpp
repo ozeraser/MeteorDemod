@@ -362,6 +362,12 @@ cv::Mat ThreatImage::invertIRPlane(const cv::Mat& plane) {
 }
 
 bool ThreatImage::writeBmp(const std::string& fileName, const cv::Mat& blue, const cv::Mat& green, const cv::Mat& red) {
+    for(const cv::Mat* channel : {&blue, &green, &red}) {
+        if(channel->empty() || channel->type() != CV_8UC1 || channel->size() != blue.size()) {
+            std::cout << "Saving image " << fileName << " failed: the channels do not match" << std::endl;
+            return false;
+        }
+    }
     std::FILE* file = std::fopen(fileName.c_str(), "wb");
     if(!file) {
         return false;
@@ -394,7 +400,7 @@ bool ThreatImage::writeBmp(const std::string& fileName, const cv::Mat& blue, con
     for(int i = 0; i < 6; i++) {
         dword(0);
     }
-    std::fwrite(header.data(), 1, header.size(), file);
+    bool ok = std::fwrite(header.data(), 1, header.size(), file) == header.size();
 
     std::vector<uint8_t> row(fileStep, 0);
     for(int y = height - 1; y >= 0; y--) {
@@ -406,9 +412,11 @@ bool ThreatImage::writeBmp(const std::string& fileName, const cv::Mat& blue, con
             row[x * 3 + 1] = g[x];
             row[x * 3 + 2] = r[x];
         }
-        std::fwrite(row.data(), 1, row.size(), file);
+        if(ok && std::fwrite(row.data(), 1, row.size(), file) != row.size()) {
+            ok = false;
+        }
     }
-    const bool ok = std::fflush(file) == 0 && !std::ferror(file);
-    std::fclose(file);
+    ok = std::fflush(file) == 0 && !std::ferror(file) && ok;
+    ok = std::fclose(file) == 0 && ok;
     return ok;
 }

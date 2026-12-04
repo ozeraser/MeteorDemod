@@ -136,6 +136,7 @@ endif()
 if(WIN32)
     target_link_libraries(meteordemod
         ${OpenCV_LIBS}
+        ${JPEG_LIBRARIES}
         sgp4.lib
         correct.lib
     )

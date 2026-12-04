@@ -54,6 +54,7 @@ void DrawList::add(Op op) {
 }
 
 void DrawList::prepare(int bandRows) {
+    CV_Assert(bandRows > 0);
     mBandRows = bandRows;
     mBands.assign((mSize.height + bandRows - 1) / bandRows, {});
     for(std::size_t i = 0; i < mOps.size(); i++) {
@@ -84,7 +85,8 @@ void DrawList::draw(const Op& op, cv::Mat& image, cv::Point offset) const {
 }
 
 void DrawList::drawOnto(cv::Mat& band, int firstRow) const {
-    CV_Assert(mBandRows > 0 && firstRow % mBandRows == 0 && band.cols == mSize.width);
+    CV_Assert(mBandRows > 0 && firstRow >= 0 && firstRow % mBandRows == 0 && firstRow / mBandRows < static_cast<int>(mBands.size()));
+    CV_Assert(band.cols == mSize.width && band.rows <= mBandRows && firstRow + band.rows <= mSize.height);
     const cv::Rect picture(cv::Point(0, 0), mSize);
     const cv::Rect bandArea(0, firstRow, band.cols, band.rows);
 

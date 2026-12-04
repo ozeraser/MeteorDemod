@@ -595,6 +595,7 @@ int main(int argc, char* argv[]) {
                     paths.push_back(mSettings.getOutputPath() + prefix + name + fileNameDate + "." + mSettings.getOutputFormat());
                     std::cout << "Saving " << paths.back() << std::endl;
                     writers.emplace_back(new JpegStreamWriter());
+                    // A file that cannot be started is reported now (by open) and skipped from here on.
                     writers.back()->open(paths.back(), width, height, mSettings.getJpegQuality());
                 }
 
@@ -608,8 +609,11 @@ int main(int argc, char* argv[]) {
                     };
                     std::size_t output = 0;
                     auto send = [&](cv::Mat& rowsOfPicture) {
-                        overlay.drawOnto(rowsOfPicture, firstRow);
-                        writers[output++]->write(rowsOfPicture);
+                        JpegStreamWriter& writer = *writers[output++];
+                        if(writer.isOpen()) {
+                            overlay.drawOnto(rowsOfPicture, firstRow);
+                            writer.write(rowsOfPicture);
+                        }
                     };
 
                     if(channelDayPictures) {
@@ -671,7 +675,8 @@ int main(int argc, char* argv[]) {
                     }
                 }
                 for(std::size_t i = 0; i < writers.size(); i++) {
-                    if(!writers[i]->finish()) {
+                    const bool wasOpen = writers[i]->isOpen();
+                    if(!writers[i]->finish() && wasOpen) {
                         std::cout << "Saving image " << paths[i] << " failed" << std::endl;
                     }
                     logMemory("saved " + paths[i].substr(paths[i].find_last_of('/') + 1));

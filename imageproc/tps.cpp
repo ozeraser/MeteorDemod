@@ -71,7 +71,6 @@ float ThinPlateSplineShapeTransformerImpl::applyTransformation(InputArray inPts,
                 std::list<std::future<void>> futures;
                 auto numberofCores = std::thread::hardware_concurrency();
                 auto itemPerTask = (pts1.cols + numberofCores - 1) / numberofCores;
-                std::cout << "numberofCores=" << numberofCores << " cols=" << pts1.cols << std::endl;
                 for(auto i = 0; i < numberofCores; i++) {
                     auto start = i * itemPerTask;
                     auto end = (i + 1) * itemPerTask;
@@ -79,7 +78,6 @@ float ThinPlateSplineShapeTransformerImpl::applyTransformation(InputArray inPts,
                         end = pts1.cols;
                     };
                     futures.emplace_back(std::async(std::launch::async, [this, &pts1, &outMat, start, end]() {
-                        std::cout << "Start=" << start << " end=" << end << std::endl;
                         for(int i = start; i < end; i++) {
                             outMat.at<Point2f>(0, i) = _applyTransformation(shapeReference, pts1.at<Point2f>(0, i), tpsParameters);
                         }

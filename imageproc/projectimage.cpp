@@ -1,5 +1,6 @@
 #include "projectimage.h"
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <numeric>
@@ -149,19 +150,33 @@ void ProjectImage::calculateTransformation(const cv::Size& imageSize) {
         mMapX = cv::Mat(mHeight, mWidth, CV_32FC1);
         mMapY = cv::Mat(mHeight, mWidth, CV_32FC1);
 
-        std::vector<cv::Point2f> dst;
-        std::vector<cv::Point2f> src(mHeight * mWidth);
+        // Work out the map a band of rows at a time. Building the point lists for the whole
+        // picture at once needs 16 bytes per output pixel on top of the maps themselves
+        // (about 225 MB for a 3857x3650 picture), which is more than a 512 MB Raspberry Pi
+        // can spare. The transformation is calculated point by point, so the result is the same.
+        const int pointsPerBand = 1 << 18;
+        const int rowsPerBand = std::max(1, pointsPerBand / std::max(1, mWidth));
 
-        for(int row = 0; row < mHeight; row++) {
-            for(int col = 0; col < mWidth; col++) {
-                src[col + (row * mWidth)] = cv::Point2f(col, row);
+        std::vector<cv::Point2f> dst;
+        std::vector<cv::Point2f> src;
+        src.reserve(static_cast<std::size_t>(rowsPerBand) * mWidth);
+
+        for(int firstRow = 0; firstRow < mHeight; firstRow += rowsPerBand) {
+            const int rows = std::min(rowsPerBand, mHeight - firstRow);
+            src.clear();
+            for(int row = firstRow; row < firstRow + rows; row++) {
+                for(int col = 0; col < mWidth; col++) {
+                    src.emplace_back(col, row);
+                }
             }
-        }
-        mTransformer->applyTransformation(src, dst);
-        for(int row = 0; row < mHeight; row++) {
-            for(int col = 0; col < mWidth; col++) {
-                mMapX.at<float>(row, col) = dst[col + (row * mWidth)].x;
-                mMapY.at<float>(row, col) = dst[col + (row * mWidth)].y;
+            mTransformer->applyTransformation(src, dst);
+            for(int row = 0; row < rows; row++) {
+                float* mapX = mMapX.ptr<float>(firstRow + row);
+                float* mapY = mMapY.ptr<float>(firstRow + row);
+                for(int col = 0; col < mWidth; col++) {
+                    mapX[col] = dst[col + (row * mWidth)].x;
+                    mapY[col] = dst[col + (row * mWidth)].y;
+                }
             }
         }
     }

@@ -48,6 +48,7 @@ struct ImageSearchResult {
 
 ImageSearchResult searchForImages();
 void saveImage(const std::string fileName, const cv::Mat& image);
+void logMemory(const std::string& stage);
 void writeSymbolToFile(std::ostream& stream, const Wavreader::complex& sample);
 
 static std::mutex saveImageMutex;
@@ -198,7 +199,19 @@ int main(int argc, char* argv[]) {
             datFileStream.close();
         }
 
+        logMemory("recording decoded");
         std::list<ImageForSpread> imagesToSpread;
+
+        // Pictures that are only a mix of decoded channels are not warped one by one: each channel they
+        // use is warped once and the pictures are put together afterwards (see the projection step).
+        // This saves memory and time. Only used when no spread (rectified) or rain overlay pictures are wanted.
+        const bool warpChannelsOnce = !mSettings.spreadImage() && !mSettings.addRainOverlay();
+        bool channelDayPictures = false;
+        cv::Mat channel64Sharp;
+        cv::Mat channel65Sharp;
+        cv::Mat channel65Sharp224;
+        cv::Mat channel67Sharp;
+        cv::Mat channel67Inverted;
 
         if(mLrptDecoder.isChannel64Available() && mLrptDecoder.isChannel65Available() && mLrptDecoder.isChannel68Available()) {
             cv::Mat threatedImage1 = mLrptDecoder.getRGBImage(APID::APID65, APID::APID65, APID::APID64, mSettings.fillBackLines());
@@ -267,7 +280,11 @@ int main(int argc, char* argv[]) {
             imagesToSpread.push_back(ImageForSpread(thermalImage, "thermal_"));
 
             irImage = ThreatImage::invertIR(irImage);
-            imagesToSpread.push_back(ImageForSpread(irImage, "67_"));
+            if(warpChannelsOnce) {
+                cv::extractChannel(irImage, channel67Inverted, 0);
+            } else {
+                imagesToSpread.push_back(ImageForSpread(irImage, "67_"));
+            }
 
             if(mSettings.addRainOverlay()) {
                 imagesToSpread.push_back(ImageForSpread(ThreatImage::addRainOverlay(irImage, rainOverlay), "rain_67_"));
@@ -279,8 +296,22 @@ int main(int argc, char* argv[]) {
                 image221 = ThreatImage::sharpen(image221);
                 image224 = ThreatImage::sharpen(image224);
 
-                imagesToSpread.push_back(ImageForSpread(image221, "221_"));
-                imagesToSpread.push_back(ImageForSpread(image224, "224_"));
+                if(warpChannelsOnce) {
+                    // 221 is (R, G, B) = (65, 65, 64) and 224 is (65, 65, 67); OpenCV keeps them as B, G, R.
+                    cv::extractChannel(image221, channel64Sharp, 0);
+                    cv::extractChannel(image221, channel65Sharp, 1);
+                    cv::extractChannel(image224, channel67Sharp, 0);
+                    // Filling missing lines works on the whole picture, so channel 65 is not always the
+                    // same in 221 and 224. Use one copy when it is.
+                    cv::extractChannel(image224, channel65Sharp224, 1);
+                    if(cv::norm(channel65Sharp, channel65Sharp224, cv::NORM_INF) == 0) {
+                        channel65Sharp224 = channel65Sharp;
+                    }
+                    channelDayPictures = true;
+                } else {
+                    imagesToSpread.push_back(ImageForSpread(image221, "221_"));
+                    imagesToSpread.push_back(ImageForSpread(image224, "224_"));
+                }
 
 
                 if(mSettings.addRainOverlay()) {
@@ -393,6 +424,7 @@ int main(int argc, char* argv[]) {
             return 0;
         }
 
+        logMemory("pictures built");
         TleReader reader(mSettings.getTlePath());
         TleReader::TLE tle;
         reader.processFile();
@@ -431,6 +463,48 @@ int main(int argc, char* argv[]) {
             equdistantProjector.calculateTransformation(imagesToSpread.front().image.size());
             std::cout << "Calculate Equidistant Done" << std::endl;
         }
+        logMemory("projection maps calculated");
+        if(warpChannelsOnce && !channel67Inverted.empty()) {
+            auto saveProjected = [&](ProjectImage& projector, cv::Mat picture, const std::string& prefix, const std::string& fileNameBase) {
+                projector.drawOverlay(picture);
+                ThreatImage::drawWatermark(picture, dateStr, satelliteName);
+                const std::string filePath = mSettings.getOutputPath() + prefix + fileNameBase + fileNameDate + "." + mSettings.getOutputFormat();
+                std::cout << "Saving " << filePath << std::endl;
+                saveImage(filePath, picture);
+            };
+            auto projectChannels = [&](ProjectImage& projector, const std::string& prefix) {
+                cv::Mat picture;
+                if(channelDayPictures) {
+                    cv::Mat warped65 = projector.warp(channel65Sharp);
+                    {
+                        cv::Mat warped64 = projector.warp(channel64Sharp);
+                        cv::merge(std::vector<cv::Mat>{warped64, warped65, warped65}, picture);
+                    }
+                    saveProjected(projector, picture, prefix, "221_");
+                    cv::Mat warped65For224 = (channel65Sharp224.data == channel65Sharp.data) ? warped65 : projector.warp(channel65Sharp224);
+                    {
+                        cv::Mat warped67 = projector.warp(channel67Sharp);
+                        cv::merge(std::vector<cv::Mat>{warped67, warped65For224, warped65For224}, picture);
+                    }
+                    saveProjected(projector, picture, prefix, "224_");
+                }
+                cv::Mat warpedInverted = projector.warp(channel67Inverted);
+                cv::merge(std::vector<cv::Mat>{warpedInverted, warpedInverted, warpedInverted}, picture);
+                saveProjected(projector, picture, prefix, "67_");
+            };
+            if(mSettings.mercatorProjection()) {
+                projectChannels(mercatorProjector, "mercator_");
+            }
+            if(mSettings.equadistantProjection()) {
+                projectChannels(equdistantProjector, "equidistant_");
+            }
+            channel64Sharp.release();
+            channel65Sharp.release();
+            channel65Sharp224.release();
+            channel67Sharp.release();
+            channel67Inverted.release();
+        }
+
         std::list<ImageForSpread>::const_iterator it;
         for(const auto& img : imagesToSpread) {
             std::string fileName = img.fileNameBase + fileNameDate + "." + mSettings.getOutputFormat();
@@ -971,6 +1045,7 @@ void saveImage(const std::string fileName, const cv::Mat& image) {
     } catch(const cv::Exception& ex) {
         std::cout << "Saving image " << fileName << " failed. error: " << ex.what() << std::endl;
     }
+    logMemory("saved " + fileName.substr(fileName.find_last_of('/') + 1));
 }
 
 void writeSymbolToFile(std::ostream& stream, const Wavreader::complex& sample) {
@@ -980,4 +1055,25 @@ void writeSymbolToFile(std::ostream& stream, const Wavreader::complex& sample) {
     outBuffer[1] = static_cast<int8_t>(std::clamp(std::real(sample) * 127.0f, -128.0f, 127.0f));
 
     stream.write(reinterpret_cast<char*>(outBuffer), sizeof(outBuffer));
+}
+
+// Prints the time since start and this process's memory (resident + swapped out, and the resident peak),
+// so the memory use of each step can be followed in the log.
+void logMemory(const std::string& stage) {
+    static const auto start = std::chrono::steady_clock::now();
+    std::ifstream status("/proc/self/status");
+    std::string line;
+    long rss = 0, swap = 0, peak = 0;
+    while(std::getline(status, line)) {
+        if(line.rfind("VmRSS:", 0) == 0) {
+            rss = std::stol(line.substr(6));
+        } else if(line.rfind("VmSwap:", 0) == 0) {
+            swap = std::stol(line.substr(7));
+        } else if(line.rfind("VmHWM:", 0) == 0) {
+            peak = std::stol(line.substr(6));
+        }
+    }
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    std::cout << "[memory] " << std::fixed << std::setprecision(1) << seconds << " s, " << (rss + swap) / 1024 << " MB in use (" << swap / 1024
+              << " MB swapped), resident peak " << peak / 1024 << " MB: " << stage << std::endl;
 }

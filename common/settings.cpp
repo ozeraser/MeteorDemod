@@ -77,6 +77,7 @@ void Settings::parseIni(const std::string& path) {
     ini::extract(mIniParser.sections["Program"]["NightPassTreshold"], mNightPassTreshold, 10.0f);
     ini::extract(mIniParser.sections["Program"]["ProjectionScale"], mProjectionScale, 0.75f);
     ini::extract(mIniParser.sections["Program"]["CompositeProjectionScale"], mCompositeProjectionScale, 0.75f);
+    ini::extract(mIniParser.sections["Program"]["CoarseProjectionMap"], mCoarseProjectionMap, true);
     ini::extract(mIniParser.sections["Program"]["CompositeAzimuthalEquidistantProjection"], mCompositeEquadistantProjection, true);
     ini::extract(mIniParser.sections["Program"]["CompositeMercatorProjection"], mCompositeMercatorProjection, false);
     ini::extract(mIniParser.sections["Program"]["GenerateComposite321"], mGenerateComposite321, true);

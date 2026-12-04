@@ -19,7 +19,11 @@ class ProjectImage {
     ProjectImage(Projection projection, const PixelGeolocationCalculator& geolocationCalculator, float scale, int earthRadius = 6378, int altitude = 825);
 
     void calculateTransformation(const cv::Size& imageSize);
-    cv::Mat project(const cv::Mat& image);
+    cv::Mat project(const cv::Mat& image); // warp() and then drawOverlay()
+    cv::Mat warp(const cv::Mat& image);     // the projected picture, without map overlay
+    void drawOverlay(cv::Mat& image) {
+        drawMapOverlay(image);
+    }
 
   private:
     void calculateImageBoundaries();
@@ -49,9 +53,10 @@ class ProjectImage {
     bool mBoundariesCalcNeeded = true;
     cv::Mat mMapX; // full-size maps, only for the Rectify projection
     cv::Mat mMapY;
-    cv::Mat mCoarseMapX; // Equidistant and Mercator: the map worked out every MAP_STEP pixels
+    cv::Mat mCoarseMapX; // Equidistant and Mercator: the map worked out every mMapStep pixels
     cv::Mat mCoarseMapY;
-    static constexpr int MAP_STEP = 4;
+    int mMapStep; // 4 with CoarseProjectionMap=true, 1 (every pixel, exact) with false
+    static constexpr int COARSE_MAP_STEP = 4;
     static constexpr int PROJECT_BAND_ROWS = 64;
     bool mFlip = false;
 

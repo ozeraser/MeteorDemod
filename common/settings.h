@@ -143,6 +143,9 @@ class Settings {
     float getProjectionScale() const {
         return mProjectionScale;
     }
+    bool coarseProjectionMap() const {
+        return mCoarseProjectionMap;
+    }
     float getCompositeProjectionScale() const {
         return mCompositeProjectionScale;
     }
@@ -299,6 +302,7 @@ class Settings {
     float mNightPassTreshold;
     float mProjectionScale;
     float mCompositeProjectionScale;
+    bool mCoarseProjectionMap;
 
     bool mCompositeEquadistantProjection;
     bool mCompositeMercatorProjection;

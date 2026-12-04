@@ -70,6 +70,7 @@ class ProjectImage {
     cv::Mat mCoarseMapX; // Equidistant and Mercator: the map worked out every mMapStep pixels
     cv::Mat mCoarseMapY;
     int mMapStep; // 4 with CoarseProjectionMap=true, 1 (every pixel, exact) with false
+    bool mExactOnDemand = false; // exact map: nothing is stored, each band works its rows out when asked
     static constexpr int COARSE_MAP_STEP = 4;
     static constexpr int PROJECT_BAND_ROWS = 64;
     bool mFlip = false;

@@ -147,6 +147,15 @@ void ProjectImage::calculateTransformation(const cv::Size& imageSize) {
 
     if(mProjection == Projection::Rectify) {
         rectify(imageSize);
+    } else if(mMapStep == 1) {
+        // Exact: storing the map for every pixel would take 8 bytes per pixel, so each band of rows works
+        // its part out when it is drawn (fillBandMap). Every point is calculated on its own, so the values
+        // are the same however the points are grouped.
+        mExactOnDemand = true;
+        mCoarseMapX.release();
+        mCoarseMapY.release();
+        mMapX.release();
+        mMapY.release();
     } else {
         // The map from output pixels to source pixels is smooth, so with CoarseProjectionMap it is worked
         // out only every mMapStep pixels and project() fills in the pixels between, a band of rows at a
@@ -193,7 +202,7 @@ cv::Mat ProjectImage::project(const cv::Mat& image) {
 
 cv::Mat ProjectImage::warp(const cv::Mat& image) {
     cv::Mat newImage;
-    if(mCoarseMapX.empty()) {
+    if(mCoarseMapX.empty() && !mExactOnDemand) {
         cv::remap(image, newImage, mMapX, mMapY, cv::INTER_LINEAR);
     } else {
         // Fill in the full map a band of rows at a time from the coarse map, and remap that band.
@@ -212,9 +221,29 @@ cv::Mat ProjectImage::warp(const cv::Mat& image) {
 }
 
 void ProjectImage::fillBandMap(int firstRow, int rows, cv::Mat& mapX, cv::Mat& mapY) const {
-    CV_Assert(!mCoarseMapX.empty());
     mapX.create(rows, mWidth, CV_32FC1);
     mapY.create(rows, mWidth, CV_32FC1);
+    if(mExactOnDemand) {
+        std::vector<cv::Point2f> src;
+        std::vector<cv::Point2f> dst;
+        src.reserve(static_cast<std::size_t>(rows) * mWidth);
+        for(int row = firstRow; row < firstRow + rows; row++) {
+            for(int col = 0; col < mWidth; col++) {
+                src.emplace_back(col, row);
+            }
+        }
+        mTransformer->applyTransformation(src, dst);
+        for(int row = 0; row < rows; row++) {
+            float* outX = mapX.ptr<float>(row);
+            float* outY = mapY.ptr<float>(row);
+            for(int col = 0; col < mWidth; col++) {
+                outX[col] = dst[col + row * mWidth].x;
+                outY[col] = dst[col + row * mWidth].y;
+            }
+        }
+        return;
+    }
+    CV_Assert(!mCoarseMapX.empty());
     for(int row = 0; row < rows; row++) {
         // Bilinear between the four nearest points of the coarse map. With a step of 1 the weights are 0
         // and the exact values come straight through.

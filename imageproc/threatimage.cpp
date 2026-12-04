@@ -183,7 +183,7 @@ cv::Mat ThreatImage::contrast(const cv::Mat& image, double contrast, double brig
     return result;
 }
 
-void ThreatImage::drawWatermark(cv::Mat image, const std::string& date, const std::string& satelliteName) {
+void ThreatImage::drawWatermark(Canvas& canvas, const std::string& date, const std::string& satelliteName) {
     int x = 0;
     int y = 0;
     Settings& settings = Settings::getInstance();
@@ -220,30 +220,29 @@ void ThreatImage::drawWatermark(cv::Mat image, const std::string& date, const st
                 y = n * (textHeight + baseLine);
                 break;
             case TOP_CENTER:
-                x = (image.size().width - textSize.width) / 2;
+                x = (canvas.size().width - textSize.width) / 2;
                 y = n * (textHeight + baseLine);
                 break;
             case TOP_RIGHT:
-                x = image.size().width - textSize.width - margin;
+                x = canvas.size().width - textSize.width - margin;
                 y = n * (textHeight + baseLine);
                 break;
             case BOTTOM_LEFT:
                 x = margin;
-                y = image.size().height - (lineCount * (textHeight + baseLine)) + (n * (textHeight + baseLine)) - margin;
+                y = canvas.size().height - (lineCount * (textHeight + baseLine)) + (n * (textHeight + baseLine)) - margin;
                 break;
             case BOTTOM_CENTER:
-                x = (image.size().width - textSize.width) / 2;
-                y = image.size().height - (lineCount * (textHeight + baseLine)) + (n * (textHeight + baseLine)) - margin;
+                x = (canvas.size().width - textSize.width) / 2;
+                y = canvas.size().height - (lineCount * (textHeight + baseLine)) + (n * (textHeight + baseLine)) - margin;
                 break;
             case BOTTOM_RIGHT:
-                x = image.size().width - textSize.width - textHeight - margin;
-                y = image.size().height - (lineCount * (textHeight + baseLine)) + (n * (textHeight + baseLine)) - margin;
+                x = canvas.size().width - textSize.width - textHeight - margin;
+                y = canvas.size().height - (lineCount * (textHeight + baseLine)) + (n * (textHeight + baseLine)) - margin;
                 break;
         }
 
-        cv::putText(image, line, cv::Point2d(x, y), cv::FONT_HERSHEY_COMPLEX, fontScale, cv::Scalar(0, 0, 0), settings.getWaterMarkLineWidth() + 1, cv::LINE_AA);
-        cv::putText(
-            image, line, cv::Point2d(x, y), cv::FONT_HERSHEY_COMPLEX, fontScale, cv::Scalar(settings.getWaterMarkColor().B, settings.getWaterMarkColor().G, settings.getWaterMarkColor().R), settings.getWaterMarkLineWidth(), cv::LINE_AA);
+        canvas.putText(line, cv::Point(x, y), cv::FONT_HERSHEY_COMPLEX, fontScale, cv::Scalar(0, 0, 0), settings.getWaterMarkLineWidth() + 1, cv::LINE_AA);
+        canvas.putText(line, cv::Point(x, y), cv::FONT_HERSHEY_COMPLEX, fontScale, cv::Scalar(settings.getWaterMarkColor().B, settings.getWaterMarkColor().G, settings.getWaterMarkColor().R), settings.getWaterMarkLineWidth(), cv::LINE_AA);
 
         n++;
     }

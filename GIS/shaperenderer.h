@@ -5,6 +5,7 @@
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
 
+#include "canvas.h"
 #include "shapereader.h"
 
 namespace GIS {
@@ -23,7 +24,11 @@ class ShapeRenderer : public ShapeReader {
     void addNumericFilter(const std::string name, int value);
     void setTextFieldName(const std::string& name);
 
-    void drawShape(const cv::Mat& src, Transform_t transform);
+    void drawShape(Canvas& canvas, Transform_t transform);
+    void drawShape(const cv::Mat& src, Transform_t transform) {
+        MatCanvas canvas(src);
+        drawShape(canvas, transform);
+    }
 
   public: // setters
     void setThickness(int thickness) {

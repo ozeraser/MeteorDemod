@@ -19,7 +19,7 @@ void GIS::ShapeRenderer::setTextFieldName(const std::string& name) {
     mTextFieldName = name;
 }
 
-void GIS::ShapeRenderer::drawShape(const cv::Mat& src, Transform_t transform) {
+void GIS::ShapeRenderer::drawShape(Canvas& canvas, Transform_t transform) {
     if(!load()) {
         return;
     }
@@ -38,14 +38,14 @@ void GIS::ShapeRenderer::drawShape(const cv::Mat& src, Transform_t transform) {
                             polyLines.push_back(cv::Point2d(polyLineIterator->point.y, polyLineIterator->point.x));
                         } else {
                             if(polyLines.size() > 1) {
-                                cv::polylines(src, polyLines, false, mColor, mThicknes);
+                                canvas.polylines(polyLines, mColor, mThicknes);
                                 polyLines.clear();
                             }
                         }
                     }
 
                     if(polyLines.size() > 1) {
-                        cv::polylines(src, polyLines, false, mColor, mThicknes);
+                        canvas.polylines(polyLines, mColor, mThicknes);
                     }
                 }
             }
@@ -64,7 +64,7 @@ void GIS::ShapeRenderer::drawShape(const cv::Mat& src, Transform_t transform) {
                     for(polyLineIterator->begin(); *polyLineIterator != polyLineIterator->end(); ++(*polyLineIterator)) {
                         if(!isFirst && (first == polyLineIterator->point)) {
                             if(polyLines.size() > 1) {
-                                cv::polylines(src, polyLines, false, mColor, mThicknes);
+                                canvas.polylines(polyLines, mColor, mThicknes);
                             }
                             isFirst = true;
                             polyLines.clear();
@@ -78,7 +78,7 @@ void GIS::ShapeRenderer::drawShape(const cv::Mat& src, Transform_t transform) {
                             polyLines.push_back(cv::Point2d(polyLineIterator->point.y, polyLineIterator->point.x));
                         } else {
                             if(polyLines.size() > 1) {
-                                cv::polylines(src, polyLines, false, mColor, mThicknes);
+                                canvas.polylines(polyLines, mColor, mThicknes);
                                 polyLines.clear();
                             }
                         }
@@ -95,8 +95,8 @@ void GIS::ShapeRenderer::drawShape(const cv::Mat& src, Transform_t transform) {
                     ShapeReader::Point point(*recordIterator);
 
                     if(transform(point.y, point.x)) {
-                        cv::circle(src, cv::Point2d(point.y, point.x), mPointRadius, mColor, cv::FILLED);
-                        cv::circle(src, cv::Point2d(point.y, point.x), mPointRadius, cv::Scalar(0, 0, 0), 1);
+                        canvas.circle(cv::Point(cv::Point2d(point.y, point.x)), mPointRadius, mColor, cv::FILLED);
+                        canvas.circle(cv::Point(cv::Point2d(point.y, point.x)), mPointRadius, cv::Scalar(0, 0, 0), 1);
                     }
                 }
             }
@@ -127,8 +127,8 @@ void GIS::ShapeRenderer::drawShape(const cv::Mat& src, Transform_t transform) {
                             }
 
                             if(population >= mfilter[fieldAttributes[n].fieldName]) {
-                                cv::circle(src, cv::Point2d(point.y, point.x), mPointRadius, mColor, cv::FILLED);
-                                cv::circle(src, cv::Point2d(point.y, point.x), mPointRadius, cv::Scalar(0, 0, 0), 1);
+                                canvas.circle(cv::Point(cv::Point2d(point.y, point.x)), mPointRadius, mColor, cv::FILLED);
+                                canvas.circle(cv::Point(cv::Point2d(point.y, point.x)), mPointRadius, cv::Scalar(0, 0, 0), 1);
 
                                 drawName = true;
                             }
@@ -143,8 +143,8 @@ void GIS::ShapeRenderer::drawShape(const cv::Mat& src, Transform_t transform) {
                         double fontScale = cv::getFontScaleFromHeight(cv::FONT_ITALIC, mFontHeight, mFontLineWidth);
                         int baseLine;
                         cv::Size size = cv::getTextSize(fieldValues[namePos], cv::FONT_ITALIC, fontScale, mFontLineWidth, &baseLine);
-                        cv::putText(src, fieldValues[namePos], cv::Point2d(point.y - (size.width / 2), point.x - size.height + baseLine), cv::FONT_ITALIC, fontScale, cv::Scalar(0, 0, 0), mFontLineWidth + 1, cv::LINE_AA);
-                        cv::putText(src, fieldValues[namePos], cv::Point2d(point.y - (size.width / 2), point.x - size.height + baseLine), cv::FONT_ITALIC, fontScale, mColor, mFontLineWidth, cv::LINE_AA);
+                        canvas.putText(fieldValues[namePos], cv::Point(cv::Point2d(point.y - (size.width / 2), point.x - size.height + baseLine)), cv::FONT_ITALIC, fontScale, cv::Scalar(0, 0, 0), mFontLineWidth + 1, cv::LINE_AA);
+                        canvas.putText(fieldValues[namePos], cv::Point(cv::Point2d(point.y - (size.width / 2), point.x - size.height + baseLine)), cv::FONT_ITALIC, fontScale, mColor, mFontLineWidth, cv::LINE_AA);
                     }
                 }
             }

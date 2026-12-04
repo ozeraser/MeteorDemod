@@ -6,6 +6,8 @@
 //#include <opencv2/shape/shape_transformer.hpp>
 #include <tps.h>
 
+#include "canvas.h"
+
 #include "pixelgeolocationcalculator.h"
 
 class ProjectImage {
@@ -24,6 +26,18 @@ class ProjectImage {
     void drawOverlay(cv::Mat& image) {
         drawMapOverlay(image);
     }
+    void drawOverlay(Canvas& canvas); // the map overlay (graticules, borders, coastlines, cities, receiver)
+
+    // The size of the projected picture, once calculateTransformation() has run.
+    int width() const {
+        return mWidth;
+    }
+    int height() const {
+        return mHeight;
+    }
+    // The map (where in the source picture each output pixel comes from) for output rows
+    // [firstRow, firstRow + rows), for cv::remap. Equidistant and Mercator projections only.
+    void fillBandMap(int firstRow, int rows, cv::Mat& mapX, cv::Mat& mapY) const;
 
   private:
     void calculateImageBoundaries();

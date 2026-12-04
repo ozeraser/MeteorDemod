@@ -5,6 +5,8 @@
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
 
+#include "canvas.h"
+
 class ThreatImage {
   private:
     enum WatermarkPosition { TOP_LEFT, TOP_CENTER, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_CENTER, BOTTOM_RIGHT };
@@ -21,7 +23,11 @@ class ThreatImage {
 
     // Constrast 0.0-inf, brightnes -225 to 255
     static cv::Mat contrast(const cv::Mat& image, double contrast, double brightness);
-    static void drawWatermark(cv::Mat image, const std::string& date, const std::string& satelliteName);
+    static void drawWatermark(cv::Mat image, const std::string& date, const std::string& satelliteName) {
+        MatCanvas canvas(image);
+        drawWatermark(canvas, date, satelliteName);
+    }
+    static void drawWatermark(Canvas& canvas, const std::string& date, const std::string& satelliteName);
     static bool isNightPass(const cv::Mat& image, float treshold);
 
   private:

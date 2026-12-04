@@ -52,6 +52,7 @@ ExternalProject_Add(libcorrect
 )
 
 find_package(OpenCV)
+find_package(JPEG REQUIRED)
 find_package(OpenCL)
 
 link_directories(
@@ -67,6 +68,8 @@ add_executable(meteordemod
     imageproc/projectimage.cpp
     imageproc/blendimages.cpp
     imageproc/tps.cpp
+    imageproc/canvas.cpp
+    imageproc/jpegstream.cpp
     decoder/correlation.cpp
     decoder/reedsolomon.cpp
     decoder/viterbi.cpp
@@ -106,6 +109,7 @@ add_executable(meteordemod
 
 include_directories(
     ${OpenCV_INCLUDE_DIRS}
+    ${JPEG_INCLUDE_DIRS}
     ${CMAKE_SOURCE_DIR}
     ${CMAKE_SOURCE_DIR}/imageproc
     ${CMAKE_SOURCE_DIR}/decoder
@@ -138,6 +142,7 @@ if(WIN32)
 else()
     target_link_libraries(meteordemod
         ${OpenCV_LIBS}
+        ${JPEG_LIBRARIES}
         sgp4.a
         correct.a
         stdc++fs

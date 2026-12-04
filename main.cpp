@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <opencv2/imgcodecs.hpp>
 #include <sstream>
 #include <tuple>
@@ -14,6 +15,8 @@
 #include "GIS/shapereader.h"
 #include "GIS/shaperenderer.h"
 #include "blendimages.h"
+#include "canvas.h"
+#include "jpegstream.h"
 #include "meteordecoder.h"
 #include "pixelgeolocationcalculator.h"
 #include "projectimage.h"
@@ -205,13 +208,15 @@ int main(int argc, char* argv[]) {
         // Pictures that are only a mix of decoded channels are not warped one by one: each channel they
         // use is warped once and the pictures are put together afterwards (see the projection step).
         // This saves memory and time. Only used when no spread (rectified) or rain overlay pictures are wanted.
-        const bool warpChannelsOnce = !mSettings.spreadImage() && !mSettings.addRainOverlay();
+        // The pictures are then written a band of rows at a time straight into JPEG files, so it also needs jpg output.
+        const bool warpChannelsOnce = !mSettings.spreadImage() && !mSettings.addRainOverlay() && (mSettings.getOutputFormat() == "jpg" || mSettings.getOutputFormat() == "jpeg");
         bool channelDayPictures = false;
         cv::Mat channel64Sharp;
         cv::Mat channel65Sharp;
         cv::Mat channel65Sharp224;
         cv::Mat channel67Sharp;
         cv::Mat channel67Inverted;
+        cv::Mat channelThermal; // already coloured: it is warped as it is
 
         if(mLrptDecoder.isChannel64Available() && mLrptDecoder.isChannel65Available() && mLrptDecoder.isChannel68Available()) {
             cv::Mat threatedImage1 = mLrptDecoder.getRGBImage(APID::APID65, APID::APID65, APID::APID64, mSettings.fillBackLines());
@@ -279,7 +284,11 @@ int main(int argc, char* argv[]) {
             irImage = ThreatImage::equalize(irImage);
             cv::Mat thermalRef = cv::imread(mSettings.getResourcesPath() + "thermal_ref.bmp");
             cv::Mat thermalImage = ThreatImage::irToTemperature(irImage, thermalRef);
-            imagesToSpread.push_back(ImageForSpread(thermalImage, "thermal_"));
+            if(warpChannelsOnce) {
+                channelThermal = thermalImage;
+            } else {
+                imagesToSpread.push_back(ImageForSpread(thermalImage, "thermal_"));
+            }
             thermalImage.release(); // the list keeps its own reference
 
             irImage = ThreatImage::invertIR(irImage);
@@ -432,6 +441,7 @@ int main(int argc, char* argv[]) {
         // Everything needed has been taken from the decoded channel data; free it before projecting.
         mLrptDecoder.releaseChannels();
         logMemory("pictures built");
+        const cv::Size sourceSize = imagesToSpread.empty() ? channel67Inverted.size() : imagesToSpread.front().image.size();
         TleReader reader(mSettings.getTlePath());
         TleReader::TLE tle;
         reader.processFile();
@@ -442,7 +452,7 @@ int main(int argc, char* argv[]) {
         }
 
         PixelGeolocationCalculator calc(
-            tle, passStart, passLength, projectionSetting.scanAngle, projectionSetting.roll, projectionSetting.pitch, projectionSetting.yaw, imagesToSpread.front().image.size().width, imagesToSpread.front().image.size().height);
+            tle, passStart, passLength, projectionSetting.scanAngle, projectionSetting.roll, projectionSetting.pitch, projectionSetting.yaw, sourceSize.width, sourceSize.height);
 
         std::ostringstream oss;
         oss << std::setfill('0') << std::setw(2) << passStart.Day() << "/" << std::setw(2) << passStart.Month() << "/" << passStart.Year() << " " << std::setw(2) << passStart.Hour() << ":" << std::setw(2) << passStart.Minute() << ":"
@@ -456,60 +466,109 @@ int main(int argc, char* argv[]) {
         ProjectImage equdistantProjector(ProjectImage::Projection::Equidistant, calc, mSettings.getProjectionScale());
 
         if(mSettings.spreadImage()) {
-            rectifier.calculateTransformation(imagesToSpread.front().image.size());
+            rectifier.calculateTransformation(sourceSize);
         }
 
         if(mSettings.mercatorProjection()) {
             std::cout << "Calculate Mercator TPS" << std::endl;
-            mercatorProjector.calculateTransformation(imagesToSpread.front().image.size());
+            mercatorProjector.calculateTransformation(sourceSize);
             std::cout << "Calculate Mercator TPS Done" << std::endl;
         }
 
         if(mSettings.equadistantProjection()) {
             std::cout << "Calculate Equidistant TPS" << std::endl;
-            equdistantProjector.calculateTransformation(imagesToSpread.front().image.size());
+            equdistantProjector.calculateTransformation(sourceSize);
             std::cout << "Calculate Equidistant Done" << std::endl;
         }
         logMemory("projection maps calculated");
         if(warpChannelsOnce && !channel67Inverted.empty()) {
-            auto saveProjected = [&](ProjectImage& projector, cv::Mat picture, const std::string& prefix, const std::string& fileNameBase) {
-                projector.drawOverlay(picture);
-                ThreatImage::drawWatermark(picture, dateStr, satelliteName);
-                const std::string filePath = mSettings.getOutputPath() + prefix + fileNameBase + fileNameDate + "." + mSettings.getOutputFormat();
-                std::cout << "Saving " << filePath << std::endl;
-                saveImage(filePath, picture);
-            };
-            auto projectChannels = [&](ProjectImage& projector, const std::string& prefix) {
-                cv::Mat picture;
+            // Go down the projected picture a band of rows at a time: work out that part of the map once,
+            // warp each channel into it, put every picture type together, draw the map overlay onto those
+            // rows and pass them straight on to the JPEG files. No picture is ever held in full.
+            auto streamPictures = [&](ProjectImage& projector, const std::string& prefix) {
+                const int width = projector.width();
+                const int height = projector.height();
+                const int bandRows = 64;
+
+                // The overlay depends only on where things are in the projected picture, so it is worked
+                // out once and drawn onto every picture type.
+                DrawList overlay(cv::Size(width, height));
+                projector.drawOverlay(overlay);
+                ThreatImage::drawWatermark(overlay, dateStr, satelliteName);
+                overlay.prepare(bandRows);
+
+                std::vector<std::string> names;
                 if(channelDayPictures) {
-                    cv::Mat warped65 = projector.warp(channel65Sharp);
-                    {
-                        cv::Mat warped64 = projector.warp(channel64Sharp);
-                        cv::merge(std::vector<cv::Mat>{warped64, warped65, warped65}, picture);
-                    }
-                    saveProjected(projector, picture, prefix, "221_");
-                    cv::Mat warped65For224 = (channel65Sharp224.data == channel65Sharp.data) ? warped65 : projector.warp(channel65Sharp224);
-                    {
-                        cv::Mat warped67 = projector.warp(channel67Sharp);
-                        cv::merge(std::vector<cv::Mat>{warped67, warped65For224, warped65For224}, picture);
-                    }
-                    saveProjected(projector, picture, prefix, "224_");
+                    names.push_back("221_");
+                    names.push_back("224_");
                 }
-                cv::Mat warpedInverted = projector.warp(channel67Inverted);
-                cv::merge(std::vector<cv::Mat>{warpedInverted, warpedInverted, warpedInverted}, picture);
-                saveProjected(projector, picture, prefix, "67_");
+                names.push_back("67_");
+                if(!channelThermal.empty()) {
+                    names.push_back("thermal_");
+                }
+                std::vector<std::string> paths;
+                std::vector<std::unique_ptr<JpegStreamWriter>> writers;
+                for(const auto& name : names) {
+                    paths.push_back(mSettings.getOutputPath() + prefix + name + fileNameDate + "." + mSettings.getOutputFormat());
+                    std::cout << "Saving " << paths.back() << std::endl;
+                    writers.emplace_back(new JpegStreamWriter());
+                    writers.back()->open(paths.back(), width, height, mSettings.getJpegQuality());
+                }
+
+                const bool sharedChannel65 = channel65Sharp224.data == channel65Sharp.data;
+                cv::Mat mapX, mapY, warped64, warped65, warped65For224, warped67, warpedInverted, picture;
+                for(int firstRow = 0; firstRow < height; firstRow += bandRows) {
+                    const int rows = std::min(bandRows, height - firstRow);
+                    projector.fillBandMap(firstRow, rows, mapX, mapY);
+                    auto warp = [&](const cv::Mat& source, cv::Mat& result) {
+                        cv::remap(source, result, mapX, mapY, cv::INTER_LINEAR);
+                    };
+                    std::size_t output = 0;
+                    auto send = [&](cv::Mat& rowsOfPicture) {
+                        overlay.drawOnto(rowsOfPicture, firstRow);
+                        writers[output++]->write(rowsOfPicture);
+                    };
+
+                    if(channelDayPictures) {
+                        warp(channel64Sharp, warped64);
+                        warp(channel65Sharp, warped65);
+                        cv::merge(std::vector<cv::Mat>{warped64, warped65, warped65}, picture);
+                        send(picture);
+                        if(!sharedChannel65) {
+                            warp(channel65Sharp224, warped65For224);
+                        }
+                        const cv::Mat& green224 = sharedChannel65 ? warped65 : warped65For224;
+                        warp(channel67Sharp, warped67);
+                        cv::merge(std::vector<cv::Mat>{warped67, green224, green224}, picture);
+                        send(picture);
+                    }
+                    warp(channel67Inverted, warpedInverted);
+                    cv::merge(std::vector<cv::Mat>{warpedInverted, warpedInverted, warpedInverted}, picture);
+                    send(picture);
+                    if(!channelThermal.empty()) {
+                        warp(channelThermal, picture);
+                        send(picture);
+                    }
+                }
+                for(std::size_t i = 0; i < writers.size(); i++) {
+                    if(!writers[i]->finish()) {
+                        std::cout << "Saving image " << paths[i] << " failed" << std::endl;
+                    }
+                    logMemory("saved " + paths[i].substr(paths[i].find_last_of('/') + 1));
+                }
             };
             if(mSettings.mercatorProjection()) {
-                projectChannels(mercatorProjector, "mercator_");
+                streamPictures(mercatorProjector, "mercator_");
             }
             if(mSettings.equadistantProjection()) {
-                projectChannels(equdistantProjector, "equidistant_");
+                streamPictures(equdistantProjector, "equidistant_");
             }
             channel64Sharp.release();
             channel65Sharp.release();
             channel65Sharp224.release();
             channel67Sharp.release();
             channel67Inverted.release();
+            channelThermal.release();
         }
 
         std::list<ImageForSpread>::const_iterator it;

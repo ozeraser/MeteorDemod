@@ -196,45 +196,48 @@ cv::Mat ProjectImage::warp(const cv::Mat& image) {
     if(mCoarseMapX.empty()) {
         cv::remap(image, newImage, mMapX, mMapY, cv::INTER_LINEAR);
     } else {
-        // Fill in the full map for a band of rows from the coarse map (bilinear), and remap that band.
+        // Fill in the full map a band of rows at a time from the coarse map, and remap that band.
         newImage.create(mHeight, mWidth, image.type());
-        std::vector<int> coarseCol(mWidth);
-        std::vector<float> colWeight(mWidth);
-        for(int col = 0; col < mWidth; col++) {
-            coarseCol[col] = col / mMapStep;
-            colWeight[col] = static_cast<float>(col - coarseCol[col] * mMapStep) / mMapStep;
-        }
-        cv::Mat bandMapX(PROJECT_BAND_ROWS, mWidth, CV_32FC1);
-        cv::Mat bandMapY(PROJECT_BAND_ROWS, mWidth, CV_32FC1);
+        cv::Mat bandMapX;
+        cv::Mat bandMapY;
         for(int firstRow = 0; firstRow < mHeight; firstRow += PROJECT_BAND_ROWS) {
             const int rows = std::min(PROJECT_BAND_ROWS, mHeight - firstRow);
-            for(int row = 0; row < rows; row++) {
-                const int y = firstRow + row;
-                const int coarseRow = y / mMapStep;
-                const float rowWeight = static_cast<float>(y - coarseRow * mMapStep) / mMapStep;
-                const float* x0 = mCoarseMapX.ptr<float>(coarseRow);
-                const float* x1 = mCoarseMapX.ptr<float>(coarseRow + 1);
-                const float* y0 = mCoarseMapY.ptr<float>(coarseRow);
-                const float* y1 = mCoarseMapY.ptr<float>(coarseRow + 1);
-                float* mapX = bandMapX.ptr<float>(row);
-                float* mapY = bandMapY.ptr<float>(row);
-                for(int col = 0; col < mWidth; col++) {
-                    const int c = coarseCol[col];
-                    const float w = colWeight[col];
-                    const float topX = x0[c] + (x0[c + 1] - x0[c]) * w;
-                    const float bottomX = x1[c] + (x1[c + 1] - x1[c]) * w;
-                    const float topY = y0[c] + (y0[c + 1] - y0[c]) * w;
-                    const float bottomY = y1[c] + (y1[c + 1] - y1[c]) * w;
-                    mapX[col] = topX + (bottomX - topX) * rowWeight;
-                    mapY[col] = topY + (bottomY - topY) * rowWeight;
-                }
-            }
+            fillBandMap(firstRow, rows, bandMapX, bandMapY);
             cv::Mat band = newImage.rowRange(firstRow, firstRow + rows);
-            cv::remap(image, band, bandMapX.rowRange(0, rows), bandMapY.rowRange(0, rows), cv::INTER_LINEAR);
+            cv::remap(image, band, bandMapX, bandMapY, cv::INTER_LINEAR);
         }
     }
 
     return newImage;
+}
+
+void ProjectImage::fillBandMap(int firstRow, int rows, cv::Mat& mapX, cv::Mat& mapY) const {
+    CV_Assert(!mCoarseMapX.empty());
+    mapX.create(rows, mWidth, CV_32FC1);
+    mapY.create(rows, mWidth, CV_32FC1);
+    for(int row = 0; row < rows; row++) {
+        // Bilinear between the four nearest points of the coarse map. With a step of 1 the weights are 0
+        // and the exact values come straight through.
+        const int y = firstRow + row;
+        const int coarseRow = y / mMapStep;
+        const float rowWeight = static_cast<float>(y - coarseRow * mMapStep) / mMapStep;
+        const float* x0 = mCoarseMapX.ptr<float>(coarseRow);
+        const float* x1 = mCoarseMapX.ptr<float>(coarseRow + 1);
+        const float* y0 = mCoarseMapY.ptr<float>(coarseRow);
+        const float* y1 = mCoarseMapY.ptr<float>(coarseRow + 1);
+        float* outX = mapX.ptr<float>(row);
+        float* outY = mapY.ptr<float>(row);
+        for(int col = 0; col < mWidth; col++) {
+            const int c = col / mMapStep;
+            const float w = static_cast<float>(col - c * mMapStep) / mMapStep;
+            const float topX = x0[c] + (x0[c + 1] - x0[c]) * w;
+            const float bottomX = x1[c] + (x1[c + 1] - x1[c]) * w;
+            const float topY = y0[c] + (y0[c + 1] - y0[c]) * w;
+            const float bottomY = y1[c] + (y1[c + 1] - y1[c]) * w;
+            outX[col] = topX + (bottomX - topX) * rowWeight;
+            outY[col] = topY + (bottomY - topY) * rowWeight;
+        }
+    }
 }
 
 void ProjectImage::calculateImageBoundaries() {
@@ -327,6 +330,11 @@ void ProjectImage::rectify(const cv::Size& imageSize) {
 }
 
 void ProjectImage::drawMapOverlay(cv::Mat& image) {
+    MatCanvas canvas(image);
+    drawOverlay(canvas);
+}
+
+void ProjectImage::drawOverlay(Canvas& image) {
     Settings& settings = Settings::getInstance();
 
     GIS::ShapeRenderer graticules(settings.getResourcesPath() + settings.getShapeGraticulesFile(), cv::Scalar(settings.getShapeGraticulesColor().B, settings.getShapeGraticulesColor().G, settings.getShapeGraticulesColor().R));
@@ -357,9 +365,8 @@ void ProjectImage::drawMapOverlay(cv::Mat& image) {
         bool draw = transform(x, y);
 
         if(draw) {
-            cv::drawMarker(image, cv::Point2d(x, y), cv::Scalar(0, 0, 0), stringToMarkerType(settings.getReceiverMarkType()), settings.getReceiverSize(), settings.getReceiverThickness() + 1);
-            cv::drawMarker(image,
-                           cv::Point2d(x, y),
+            image.drawMarker(cv::Point(cv::Point2d(x, y)), cv::Scalar(0, 0, 0), stringToMarkerType(settings.getReceiverMarkType()), settings.getReceiverSize(), settings.getReceiverThickness() + 1);
+            image.drawMarker(cv::Point(cv::Point2d(x, y)),
                            cv::Scalar(settings.getReceiverColor().B, settings.getReceiverColor().G, settings.getReceiverColor().R),
                            stringToMarkerType(settings.getReceiverMarkType()),
                            settings.getReceiverSize(),

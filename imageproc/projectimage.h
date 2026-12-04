@@ -47,8 +47,12 @@ class ProjectImage {
     int mXStart;
     int mYStart;
     bool mBoundariesCalcNeeded = true;
-    cv::Mat mMapX;
+    cv::Mat mMapX; // full-size maps, only for the Rectify projection
     cv::Mat mMapY;
+    cv::Mat mCoarseMapX; // Equidistant and Mercator: the map worked out every MAP_STEP pixels
+    cv::Mat mCoarseMapY;
+    static constexpr int MAP_STEP = 4;
+    static constexpr int PROJECT_BAND_ROWS = 64;
     bool mFlip = false;
 
     cv::Ptr<cv::ThinPlateSplineShapeTransformer> mTransformer;

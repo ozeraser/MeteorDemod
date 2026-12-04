@@ -147,44 +147,80 @@ void ProjectImage::calculateTransformation(const cv::Size& imageSize) {
     if(mProjection == Projection::Rectify) {
         rectify(imageSize);
     } else {
-        mMapX = cv::Mat(mHeight, mWidth, CV_32FC1);
-        mMapY = cv::Mat(mHeight, mWidth, CV_32FC1);
+        // The map from output pixels to source pixels is smooth, so it is worked out only every
+        // MAP_STEP pixels here; project() fills in the pixels between a band of rows at a time.
+        // Keeping full-size maps would need 8 bytes per output pixel (about 112 MB for a
+        // 3857x3650 picture), and working the transformation out for every pixel is slow.
+        const int coarseRows = (mHeight - 1) / MAP_STEP + 2;
+        const int coarseCols = (mWidth - 1) / MAP_STEP + 2;
 
-        // Work out the map a band of rows at a time. Building the point lists for the whole
-        // picture at once needs 16 bytes per output pixel on top of the maps themselves
-        // (about 225 MB for a 3857x3650 picture), which is more than a 512 MB Raspberry Pi
-        // can spare. The transformation is calculated point by point, so the result is the same.
-        const int pointsPerBand = 1 << 18;
-        const int rowsPerBand = std::max(1, pointsPerBand / std::max(1, mWidth));
-
-        std::vector<cv::Point2f> dst;
         std::vector<cv::Point2f> src;
-        src.reserve(static_cast<std::size_t>(rowsPerBand) * mWidth);
-
-        for(int firstRow = 0; firstRow < mHeight; firstRow += rowsPerBand) {
-            const int rows = std::min(rowsPerBand, mHeight - firstRow);
-            src.clear();
-            for(int row = firstRow; row < firstRow + rows; row++) {
-                for(int col = 0; col < mWidth; col++) {
-                    src.emplace_back(col, row);
-                }
-            }
-            mTransformer->applyTransformation(src, dst);
-            for(int row = 0; row < rows; row++) {
-                float* mapX = mMapX.ptr<float>(firstRow + row);
-                float* mapY = mMapY.ptr<float>(firstRow + row);
-                for(int col = 0; col < mWidth; col++) {
-                    mapX[col] = dst[col + (row * mWidth)].x;
-                    mapY[col] = dst[col + (row * mWidth)].y;
-                }
+        std::vector<cv::Point2f> dst;
+        src.reserve(static_cast<std::size_t>(coarseRows) * coarseCols);
+        for(int row = 0; row < coarseRows; row++) {
+            for(int col = 0; col < coarseCols; col++) {
+                src.emplace_back(col * MAP_STEP, row * MAP_STEP);
             }
         }
+        mTransformer->applyTransformation(src, dst);
+
+        mCoarseMapX = cv::Mat(coarseRows, coarseCols, CV_32FC1);
+        mCoarseMapY = cv::Mat(coarseRows, coarseCols, CV_32FC1);
+        for(int row = 0; row < coarseRows; row++) {
+            float* mapX = mCoarseMapX.ptr<float>(row);
+            float* mapY = mCoarseMapY.ptr<float>(row);
+            for(int col = 0; col < coarseCols; col++) {
+                mapX[col] = dst[col + (row * coarseCols)].x;
+                mapY[col] = dst[col + (row * coarseCols)].y;
+            }
+        }
+        mMapX.release();
+        mMapY.release();
     }
 }
 
 cv::Mat ProjectImage::project(const cv::Mat& image) {
     cv::Mat newImage;
-    cv::remap(image, newImage, mMapX, mMapY, cv::INTER_LINEAR);
+    if(mCoarseMapX.empty()) {
+        cv::remap(image, newImage, mMapX, mMapY, cv::INTER_LINEAR);
+    } else {
+        // Fill in the full map for a band of rows from the coarse map (bilinear), and remap that band.
+        newImage.create(mHeight, mWidth, image.type());
+        std::vector<int> coarseCol(mWidth);
+        std::vector<float> colWeight(mWidth);
+        for(int col = 0; col < mWidth; col++) {
+            coarseCol[col] = col / MAP_STEP;
+            colWeight[col] = static_cast<float>(col - coarseCol[col] * MAP_STEP) / MAP_STEP;
+        }
+        cv::Mat bandMapX(PROJECT_BAND_ROWS, mWidth, CV_32FC1);
+        cv::Mat bandMapY(PROJECT_BAND_ROWS, mWidth, CV_32FC1);
+        for(int firstRow = 0; firstRow < mHeight; firstRow += PROJECT_BAND_ROWS) {
+            const int rows = std::min(PROJECT_BAND_ROWS, mHeight - firstRow);
+            for(int row = 0; row < rows; row++) {
+                const int y = firstRow + row;
+                const int coarseRow = y / MAP_STEP;
+                const float rowWeight = static_cast<float>(y - coarseRow * MAP_STEP) / MAP_STEP;
+                const float* x0 = mCoarseMapX.ptr<float>(coarseRow);
+                const float* x1 = mCoarseMapX.ptr<float>(coarseRow + 1);
+                const float* y0 = mCoarseMapY.ptr<float>(coarseRow);
+                const float* y1 = mCoarseMapY.ptr<float>(coarseRow + 1);
+                float* mapX = bandMapX.ptr<float>(row);
+                float* mapY = bandMapY.ptr<float>(row);
+                for(int col = 0; col < mWidth; col++) {
+                    const int c = coarseCol[col];
+                    const float w = colWeight[col];
+                    const float topX = x0[c] + (x0[c + 1] - x0[c]) * w;
+                    const float bottomX = x1[c] + (x1[c + 1] - x1[c]) * w;
+                    const float topY = y0[c] + (y0[c + 1] - y0[c]) * w;
+                    const float bottomY = y1[c] + (y1[c + 1] - y1[c]) * w;
+                    mapX[col] = topX + (bottomX - topX) * rowWeight;
+                    mapY[col] = topY + (bottomY - topY) * rowWeight;
+                }
+            }
+            cv::Mat band = newImage.rowRange(firstRow, firstRow + rows);
+            cv::remap(image, band, bandMapX.rowRange(0, rows), bandMapY.rowRange(0, rows), cv::INTER_LINEAR);
+        }
+    }
 
     drawMapOverlay(newImage);
 

@@ -32,6 +32,9 @@ class Image {
 
     cv::Mat getRGBImage(APIDs redAPID, APIDs greenAPID, APIDs blueAPID, bool fillBlackLines = true, bool invertR = false, bool invertG = false, bool invertB = false);
     cv::Mat getChannelImage(APIDs APID, bool fillBlackLines = true);
+    void releaseChannels() {
+        std::vector<std::array<uint8_t, 6>>().swap(mChannels); // frees the memory, unlike clear()
+    }
 
   public:
     bool isChannel64Available() const {

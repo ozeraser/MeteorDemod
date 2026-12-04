@@ -262,22 +262,25 @@ int main(int argc, char* argv[]) {
             }
 
         } else if(mLrptDecoder.isChannel64Available() && mLrptDecoder.isChannel65Available() && mLrptDecoder.isChannel67Available()) {
-            cv::Mat ch64 = mLrptDecoder.getChannelImage(APID::APID64, mSettings.fillBackLines());
-            cv::Mat ch65 = mLrptDecoder.getChannelImage(APID::APID65, mSettings.fillBackLines());
-            cv::Mat ch67 = mLrptDecoder.getChannelImage(APID::APID67, mSettings.fillBackLines());
+            // Each picture is built just before it is needed and freed as soon as it has been used, so
+            // only one source-size colour picture exists at a time.
+            for(const auto& channel : {std::make_pair(APID::APID64, "_64.bmp"), std::make_pair(APID::APID65, "_65.bmp"), std::make_pair(APID::APID67, "_67.bmp")}) {
+                const cv::Mat image = mLrptDecoder.getChannelImage(channel.first, mSettings.fillBackLines());
+                saveImage(mSettings.getOutputPath() + fileNameDate + channel.second, image);
+            }
+
             cv::Mat irImage = mLrptDecoder.getChannelImage(APID::APID67, mSettings.fillBackLines());
-
-            cv::Mat rainRef = cv::imread(mSettings.getResourcesPath() + "rain.bmp");
-            cv::Mat rainOverlay = ThreatImage::irToRain(irImage, rainRef);
-
-            saveImage(mSettings.getOutputPath() + fileNameDate + "_64.bmp", ch64);
-            saveImage(mSettings.getOutputPath() + fileNameDate + "_65.bmp", ch65);
-            saveImage(mSettings.getOutputPath() + fileNameDate + "_67.bmp", ch67);
+            cv::Mat rainOverlay;
+            if(mSettings.addRainOverlay()) {
+                cv::Mat rainRef = cv::imread(mSettings.getResourcesPath() + "rain.bmp");
+                rainOverlay = ThreatImage::irToRain(irImage, rainRef);
+            }
 
             irImage = ThreatImage::equalize(irImage);
             cv::Mat thermalRef = cv::imread(mSettings.getResourcesPath() + "thermal_ref.bmp");
             cv::Mat thermalImage = ThreatImage::irToTemperature(irImage, thermalRef);
             imagesToSpread.push_back(ImageForSpread(thermalImage, "thermal_"));
+            thermalImage.release(); // the list keeps its own reference
 
             irImage = ThreatImage::invertIR(irImage);
             if(warpChannelsOnce) {
@@ -285,21 +288,29 @@ int main(int argc, char* argv[]) {
             } else {
                 imagesToSpread.push_back(ImageForSpread(irImage, "67_"));
             }
-
             if(mSettings.addRainOverlay()) {
                 imagesToSpread.push_back(ImageForSpread(ThreatImage::addRainOverlay(irImage, rainOverlay), "rain_67_"));
             }
+            irImage.release();
+
             cv::Mat image221 = mLrptDecoder.getRGBImage(APID::APID65, APID::APID65, APID::APID64, mSettings.fillBackLines());
-            cv::Mat image224 = mLrptDecoder.getRGBImage(APID::APID65, APID::APID65, APID::APID67, mSettings.fillBackLines());
-
             if(!ThreatImage::isNightPass(image221, mSettings.getNightPassTreshold())) {
+                // 221 is (R, G, B) = (65, 65, 64) and 224 is (65, 65, 67); OpenCV keeps them as B, G, R.
                 image221 = ThreatImage::sharpen(image221);
-                image224 = ThreatImage::sharpen(image224);
-
                 if(warpChannelsOnce) {
-                    // 221 is (R, G, B) = (65, 65, 64) and 224 is (65, 65, 67); OpenCV keeps them as B, G, R.
                     cv::extractChannel(image221, channel64Sharp, 0);
                     cv::extractChannel(image221, channel65Sharp, 1);
+                } else {
+                    imagesToSpread.push_back(ImageForSpread(image221, "221_"));
+                }
+                if(mSettings.addRainOverlay()) {
+                    imagesToSpread.push_back(ImageForSpread(ThreatImage::addRainOverlay(image221, rainOverlay), "rain_221_"));
+                }
+                saveImage(mSettings.getOutputPath() + fileNameDate + "_221.bmp", image221);
+                image221.release();
+
+                cv::Mat image224 = ThreatImage::sharpen(mLrptDecoder.getRGBImage(APID::APID65, APID::APID65, APID::APID67, mSettings.fillBackLines()));
+                if(warpChannelsOnce) {
                     cv::extractChannel(image224, channel67Sharp, 0);
                     // Filling missing lines works on the whole picture, so channel 65 is not always the
                     // same in 221 and 224. Use one copy when it is.
@@ -309,17 +320,11 @@ int main(int argc, char* argv[]) {
                     }
                     channelDayPictures = true;
                 } else {
-                    imagesToSpread.push_back(ImageForSpread(image221, "221_"));
                     imagesToSpread.push_back(ImageForSpread(image224, "224_"));
                 }
-
-
                 if(mSettings.addRainOverlay()) {
-                    imagesToSpread.push_back(ImageForSpread(ThreatImage::addRainOverlay(image221, rainOverlay), "rain_221_"));
                     imagesToSpread.push_back(ImageForSpread(ThreatImage::addRainOverlay(image224, rainOverlay), "rain_224_"));
                 }
-
-                saveImage(mSettings.getOutputPath() + fileNameDate + "_221.bmp", image221);
                 saveImage(mSettings.getOutputPath() + fileNameDate + "_224.bmp", image224);
             } else {
                 std::cout << "Night pass, RGB image skipped, threshold set to: " << mSettings.getNightPassTreshold() << std::endl;
@@ -424,6 +429,8 @@ int main(int argc, char* argv[]) {
             return 0;
         }
 
+        // Everything needed has been taken from the decoded channel data; free it before projecting.
+        mLrptDecoder.releaseChannels();
         logMemory("pictures built");
         TleReader reader(mSettings.getTlePath());
         TleReader::TLE tle;
